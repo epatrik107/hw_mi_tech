@@ -1,0 +1,91 @@
+@startuml BME_TVSZ_RAG_Pipeline
+
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam defaultFontSize 13
+skinparam roundcorner 10
+skinparam shadowing false
+skinparam ArrowThickness 2
+
+title **BME TVSZ – Lokális RAG Pipeline**
+
+skinparam rectangle {
+    BackgroundColor<<data>> #E8F5E9
+    BorderColor<<data>> #388E3C
+    BackgroundColor<<process>> #E3F2FD
+    BorderColor<<process>> #1565C0
+    BackgroundColor<<model>> #FFF3E0
+    BorderColor<<model>> #E65100
+    BackgroundColor<<ui>> #F3E5F5
+    BorderColor<<ui>> #7B1FA2
+}
+
+' ══════════════════════════════════════════════════════════════
+' OFFLINE PIPELINE (Adatelőkészítés)
+' ══════════════════════════════════════════════════════════════
+
+package "**Offline pipeline** – Adatelőkészítés" as offline #F5F5F5 {
+
+    rectangle "**bme_tvsz.pdf**\nBME Tanulmányi és\nVizsgaszabályzat" as pdf <<data>>
+
+    rectangle "**run_parser.py**\n· PDF szöveg kinyerés (PyMuPDF)\n· BBox-szűrés (fejléc/lábléc)\n· Regex-alapú struktúra felismerés\n· Sortörés-javítás" as parser <<process>>
+
+    rectangle "**bme_tvsz.json**\nStrukturált JSON\n(fejezet → § → bekezdés\n→ pont → alpont)" as json_struct <<data>>
+
+    rectangle "**chunk_sections.py**\n· Chunkolási stratégiák:\n  – section (1 § = 1 chunk)\n  – paragraph (ajánlott)\n  – sliding window\n· Token-limit: 512 (tiktoken)\n· Continuation merge" as chunker <<process>>
+
+    rectangle "**bme_tvsz_chunks.json**\n756 chunk\n(chapter_id, section_id,\nchunk_index, text)" as json_chunks <<data>>
+
+    rectangle "**build_vectorstore.py**\n· Embedding generálás\n· ChromaDB indexelés\n· Batch-elt feltöltés" as vectorbuilder <<process>>
+
+    rectangle "**ChromaDB**\n(data/chroma_db)\nHNSW index\ncosine hasonlóság" as chromadb <<data>>
+
+    rectangle "**intfloat/\nmultilingual-e5-base**\nEmbedding modell\n(sentence-transformers)" as embed_model <<model>>
+
+    pdf -down-> parser
+    parser -down-> json_struct
+    json_struct -down-> chunker
+    chunker -down-> json_chunks
+    json_chunks -down-> vectorbuilder
+    embed_model -left-> vectorbuilder
+    vectorbuilder -down-> chromadb
+}
+
+' ══════════════════════════════════════════════════════════════
+' ONLINE PIPELINE (Kérdés-válasz)
+' ══════════════════════════════════════════════════════════════
+
+package "**Online pipeline** – Kérdés-válasz (RAG)" as online #F5F5F5 {
+
+    rectangle "**Felhasználó**\nKérdés (magyar nyelv)" as user <<ui>>
+
+    rectangle "**Streamlit Web UI**\n(app.py)\n· Chat felület\n· Streaming válasz\n· Források megjelenítése\n· Beállítások (top-k)" as webui <<ui>>
+
+    rectangle "**1. Retrieval**\n(local_rag.py → retrieve)\nSzemantikus keresés\na vektoradatbázisban\n(top_k = 6)" as retrieval <<process>>
+
+    rectangle "**2. Context Building**\n(local_rag.py → build_context)\nReleváns chunk-ok\nösszeállítása\nforrás-hivatkozásokkal" as context <<process>>
+
+    rectangle "**3. LLM Generálás**\n(local_rag.py → generate_answer)\nSystem prompt + kontextus\n+ kérdés → válasz" as generation <<process>>
+
+    rectangle "**Ollama**\nqwen2.5:7b\n(lokális LLM szerver)" as llm <<model>>
+
+    rectangle "**Válasz**\nMagyar nyelvű válasz\n+ § hivatkozások\n+ forrás relevancia %" as answer <<data>>
+
+    user -down-> webui
+    webui -down-> retrieval
+    retrieval -down-> context
+    context -down-> generation
+    generation -down-> answer
+    answer -up-> webui : streaming
+
+    llm -left-> generation
+}
+
+' ══════════════════════════════════════════════════════════════
+' Kapcsolatok az offline és online pipeline között
+' ══════════════════════════════════════════════════════════════
+
+chromadb -down--> retrieval : query embedding\n+ similarity search
+embed_model -down--> retrieval : kérdés vektorizálás
+
+@enduml
