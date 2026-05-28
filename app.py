@@ -39,6 +39,7 @@ from local_rag import (
     LLM_MODEL,
     TOP_K,
     SYSTEM_PROMPT,
+    clean_contradictory_fallback,
     ensure_ollama,
     retrieve,
     build_context,
@@ -292,6 +293,7 @@ def main():
                     if chunk_metrics:
                         metrics.update(chunk_metrics)
 
+                full_response = clean_contradictory_fallback(full_response)
                 response_placeholder.markdown(full_response)
                 elapsed = time.perf_counter() - generation_start
                 performance_md = format_performance_markdown(metrics, elapsed)

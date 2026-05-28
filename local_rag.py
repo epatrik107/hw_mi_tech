@@ -16,6 +16,7 @@ Használat:
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,11 @@ COLLECTION_NAME: str = os.environ.get("CHROMA_COLLECTION", "bme_tvsz")
 LLM_MODEL: str = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 TOP_K: int = int(os.environ.get("TOP_K", "6"))
 BATCH_SIZE: int = int(os.environ.get("BATCH_SIZE", "100"))
+NO_CONTEXT_ANSWER: str = "Erre vonatkozóan nem találok információt a TVSZ-ben."
+NO_CONTEXT_PATTERN = re.compile(
+    r"Erre\s+vonatkozóan\s+nem\s+találok\s+információt\s+a\s+TVSZ-ben\.?\s*(?:\[[^\]]+\]\s*)*",
+    re.IGNORECASE,
+)
 
 SYSTEM_PROMPT: str = (
     "Te egy segítőkész asszisztens vagy, aki a BME Tanulmányi és Vizsgaszabályzata "
@@ -52,10 +58,32 @@ SYSTEM_PROMPT: str = (
     "1. CSAK a megadott kontextus alapján válaszolj magyarul!\n"
     "2. Ha a kontextusban megtalálható a konkrét szám/adat, azt pontosan írd le.\n"
     "3. Minden állítás után add meg a forrás §-t (pl. [147. §]).\n"
-    "4. Ha a válasz nem szerepel a kontextusban, írd: "
-    "'Erre vonatkozóan nem találok információt a TVSZ-ben.'\n"
-    "5. Ne találj ki semmit, ne általánosíts!"
+    "4. Ha a kontextus egyáltalán nem tartalmaz releváns információt a kérdéshez, "
+    f"pontosan ezt az egy mondatot válaszold: '{NO_CONTEXT_ANSWER}'\n"
+    "5. Ha a kontextus részleges választ ad, válaszolj csak a megtámasztott részekre. "
+    "Ne írd le a fenti nem-találok-információt mondatot érdemi válasz mellett.\n"
+    "6. Fogalmazz közvetlenül: először a választ írd le, utána a forrást szögletes "
+    "zárójelben. Ne használj olyan töltelékmondatot, mint az 'Erre vonatkozóan'.\n"
+    "7. Ne találj ki semmit, ne általánosíts!"
 )
+
+
+def clean_contradictory_fallback(answer: str) -> str:
+    """
+    Eltávolítja a fallback mondatot, ha a modell érdemi válasz mellé ragasztotta.
+
+    A fallback önmagában továbbra is megmarad, mert az jelzi, hogy a retrieval
+    kontextus nem tartalmazott elég információt a kérdéshez.
+    """
+    stripped = answer.strip()
+    if stripped == NO_CONTEXT_ANSWER or NO_CONTEXT_PATTERN.fullmatch(stripped):
+        return NO_CONTEXT_ANSWER
+
+    cleaned = NO_CONTEXT_PATTERN.sub("", stripped).strip()
+    if cleaned:
+        return cleaned
+
+    return stripped
 
 
 # ── Ollama kapcsolat és modell ellenőrzése ───────────────────────────────
@@ -434,7 +462,7 @@ def generate_answer(query: str, context: str, model: str = LLM_MODEL) -> tuple[s
         "total_duration": response.get("total_duration", 0),
     }
 
-    return response["message"]["content"], metrics
+    return clean_contradictory_fallback(response["message"]["content"]), metrics
 
 
 # ── Források formázása ──────────────────────────────────────────────────
